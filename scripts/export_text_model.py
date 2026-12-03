@@ -43,10 +43,13 @@ def main():
     elif args.classes_from:
         with open(args.classes_from) as f:
             classes = json.load(f)["classes"]
-    # The core reads names with ['"]([^'"]*)['"]: a quote inside a name would cut it.
-    bad = [c for c in classes if "'" in c or '"' in c]
+    if not classes:
+        raise SystemExit("no classes to export")
+    # The core reads names with ['"]([^'"]*)['"]: a quote inside a name would cut it,
+    # and the dataset contract rules out backslashes too.
+    bad = [c for c in classes if any(q in c for q in "'\"\\")]
     if bad:
-        raise SystemExit(f"class names cannot contain quotes: {bad}")
+        raise SystemExit(f"class names cannot contain quotes or backslashes: {bad}")
 
     from ultralytics import YOLOE
     print(f"[export] loading {args.weights} ({len(classes)} target classes)")
