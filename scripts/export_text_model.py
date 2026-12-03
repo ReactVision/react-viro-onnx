@@ -9,8 +9,15 @@ much higher recall on e.g. "cup".
 Output format matches the existing prompt-free export (end2end seg, output0 [1,300,38]),
 so the native ViroONNX consumer needs no changes — it reads the new class names from
 the model metadata.
+
+    python export_text_model.py [WEIGHTS] [--classes a,b,c | --classes-from dataset.json]
+
+With no class option it bakes the curated list below. --classes-from reads "classes" from a
+dataset.json (the viro-detector-train format), so the text export and a fine-tuned model can
+be scored on the same classes.
 """
-import sys
+import argparse
+import json
 
 # Curated class list — common indoor / desk / household objects.
 CLASSES = [
@@ -24,12 +31,31 @@ CLASSES = [
 ]
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("weights", nargs="?", default="yoloe-26n-seg.pt")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--classes", help="comma-separated class names, in index order")
+    group.add_argument("--classes-from", help="dataset.json whose 'classes' to use")
+    args = ap.parse_args()
+    classes = CLASSES
+    if args.classes:
+        classes = [c.strip() for c in args.classes.split(",") if c.strip()]
+    elif args.classes_from:
+        with open(args.classes_from) as f:
+            classes = json.load(f)["classes"]
+    if not classes:
+        raise SystemExit("no classes to export")
+    # The core reads names with ['"]([^'"]*)['"]: a quote inside a name would cut it,
+    # and the dataset contract rules out backslashes too.
+    bad = [c for c in classes if any(q in c for q in "'\"\\")]
+    if bad:
+        raise SystemExit(f"class names cannot contain quotes or backslashes: {bad}")
+
     from ultralytics import YOLOE
-    weights = sys.argv[1] if len(sys.argv) > 1 else "yoloe-26n-seg.pt"
-    print(f"[export] loading {weights} ({len(CLASSES)} target classes)")
-    model = YOLOE(weights)
-    # RepRTA: bake the text-prompt embeddings of CLASSES into the detection head.
-    model.set_classes(CLASSES, model.get_text_pe(CLASSES))
+    print(f"[export] loading {args.weights} ({len(classes)} target classes)")
+    model = YOLOE(args.weights)
+    # RepRTA: bake the text-prompt embeddings of the classes into the detection head.
+    model.set_classes(classes, model.get_text_pe(classes))
     # Match the prompt-free export: end2end (NMS baked) so output0 is [1,300,38].
     path = model.export(format="onnx", imgsz=640, nms=True, opset=19, simplify=False)
     print(f"[export] done -> {path}")
