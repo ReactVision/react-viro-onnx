@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+### Fixed
+
+- **iOS: `pod install` failed downloading ONNX Runtime.** `scripts/download_onnxruntime.sh` fetched `onnxruntime.xcframework` from ONNX Runtime's pod archive at `download.onnxruntime.ai`. Since 2026-11-21 that host serves a `*.azureedge.net` certificate, so `curl` stopped with `SSL: no alternative certificate subject name matches target host name`, and with the certificate check skipped it answers 404 for every version tried. CocoaPods trunk's `onnxruntime-c` pod points at the same host, so it fails too. The script now takes the 1.20.0 framework from Microsoft's NuGet package `Microsoft.ML.OnnxRuntime`, which carries it as `runtimes/ios/native/onnxruntime.xcframework.zip`, and checks the package against the SHA-512 nuget.org publishes. The download is 109 MB instead of 43 MB, because the package holds every platform. `ONNX_VERSION` now needs `ONNX_SHA512` with it.
+
 ## 1.1.0
 
 ### Changed
