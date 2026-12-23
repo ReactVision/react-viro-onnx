@@ -26,7 +26,7 @@ MIT licensed and free forever.
 
 ## How it works
 
-- **iOS:** a vendored, dynamically-linked `onnxruntime.xcframework`. The `ViroONNX` Objective-C++ class registers an inference block into `VRTObjectDetectorView` automatically via `+load` when the framework is loaded — no manual call needed.
+- **iOS:** a vendored, statically-linked `onnxruntime.xcframework`. The `ViroONNX` Objective-C++ class registers an inference block into `VRTObjectDetectorView` automatically via `+load` when the framework is loaded — no manual call needed.
 - **Android:** the `onnxruntime-android` AAR. `ViroONNXModule` registers the provider through React Native module init, and creates the ORT session with the **NNAPI execution provider** (`USE_FP16`) so inference can run on the device GPU/NPU/DSP, falling back to CPU if NNAPI is unavailable or can't compile the graph.
 
 Both sides call the same detection core ([`core/`](core/README.md), written in [Eskiu](https://github.com/eskiu-lang/eskiu)): it runs the model, applies the confidence threshold + greedy NMS (IoU 0.45), sorts by confidence, decodes class indices to names from the model's `names` metadata, and returns up to 50 detections (the view trims further to its `maxDetections` prop). It ships prebuilt as `ViroONNXCore.xcframework` (iOS) and `libviro_onnx.so` (Android `arm64-v8a`, `x86_64`).
@@ -52,27 +52,27 @@ Add **both** plugins to your `app.json` (this one *after* `@reactvision/react-vi
 
 The config plugin:
 - **iOS:** inserts `pod 'ViroReactONNX'` into the app target's Podfile (after the React Native pods, so it doesn't disturb `use_react_native!`). On first `pod install` it downloads `onnxruntime.xcframework` from Microsoft's `Microsoft.ML.OnnxRuntime` NuGet package (a 109 MB download, checked against its SHA-512; 174 MB unpacked, cached, not committed).
-- **Android:** adds `implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.20.0'` to the app `build.gradle`. The library module itself depends on `1.22.0`, which is what Gradle resolves to at build time.
+- **Android:** adds `implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'` to the app `build.gradle`, the same version the library module declares.
 
 Then rebuild the native app (`npx expo run:ios` / `run:android`). On iOS, confirm in the logs that no `[ViroONNX] … not found` error appears — the provider registers silently on success.
 
-> **Bundle your model too** — the detector loads `.onnx` by name from the **native** bundle, not Metro. See [Bundle a model](#bundle-a-model). A missing model surfaces as `model not found` at runtime.
+> **Bundle your model too** — a bare model name is read from the **native** bundle, not Metro. See [Bundle a model](#bundle-a-model). A missing model gives empty detections and only a native log line (`[ViroONNX] failed to load model` on iOS, `Failed to load model` on Android), not an `onError` call.
 
 ### Local development (consuming this package from source)
 
-If the app installs this package from a **packed tarball** (e.g. `"@reactvision/react-viro-onnx": "file:../path/reactvision-react-viro-onnx-1.0.1.tgz"`), then `node_modules` holds a *snapshot* — editing the source here does **not** reach the app until you re-pack and reinstall:
+If the app installs this package from a **packed tarball** (e.g. `"@reactvision/react-viro-onnx": "file:../path/reactvision-react-viro-onnx-<version>.tgz"`), then `node_modules` holds a *snapshot* — editing the source here does **not** reach the app until you re-pack and reinstall:
 
 ```bash
 # in this package (after editing native/JS or the config plugin):
 npm run build        # only if you changed TS (dist/ + plugin/build/)
-npm pack             # regenerates reactvision-react-viro-onnx-1.0.1.tgz
+npm pack             # regenerates reactvision-react-viro-onnx-<version>.tgz
 
 # in the app:
 rm -rf node_modules/@reactvision/react-viro-onnx
-npm install <path-to>/reactvision-react-viro-onnx-1.0.1.tgz
+npm install <path-to>/reactvision-react-viro-onnx-<version>.tgz
 ```
 
-The detection core is prebuilt into the package: after editing `core/`, run `npm run build:core` (needs `eskiuc`, Xcode and the Android NDK; see [core/README.md](core/README.md)) before `npm pack`.
+The detection core's binaries are in the npm package but not in git: run `npm run build:core` (needs `eskiuc`, Xcode and the Android NDK; see [core/README.md](core/README.md)) after cloning and after editing `core/`, before `npm pack` or using the folder as a dependency.
 
 Symptoms of a stale tarball: a config-plugin resolution error during `expo prebuild` (no `app.plugin.js` in `node_modules`), or native changes (e.g. NNAPI) never taking effect / no `ViroONNX` log lines. To skip re-packing during active dev, point the dep at the **folder** (`file:../path/react-viro-onnx`) instead of the tarball.
 
@@ -122,7 +122,7 @@ The provider registers itself automatically when the native pod/AAR is linked �
 ```ts
 import { ViroONNX } from "@reactvision/react-viro-onnx";
 
-ViroONNX.getVersion();  // Android: linked ORT version (e.g. "1.22.0"); iOS: currently always "unavailable" (no native module on iOS)
+ViroONNX.getVersion();  // linked ORT version, e.g. "1.22.0" on Android and "1.20.0" on iOS; "unavailable" if the native module is not linked
 ```
 
 ## Performance
@@ -132,10 +132,10 @@ Inference is the per-frame bottleneck. `maxFPS` throttles how often it runs; the
 - **Android** creates the session with the **NNAPI EP** (`USE_FP16`). Whether that actually offloads to GPU/NPU depends on the device's NNAPI drivers and how many YOLOE ops they support — unsupported ops (e.g. the end2end NMS) fall back to CPU. Check the logs:
   - `ONNX Runtime inference provider registered.` — module loaded.
   - `ORT session ready (NNAPI=true|false) …` — whether the NNAPI EP was applied.
-  - `infer run=<ms>ms` — wall-clock per inference. This is the number to watch.
+  - `infer run=<ms>ms` — wall-clock per inference. This is the number to watch. Off by default; set `DEBUG = true` in `ViroONNXModule.java` to log it.
 - **iOS** creates the session with the **CoreML EP** as an ML Program, on all compute units (CPU, GPU and the Neural Engine), and falls back to the CPU when CoreML cannot take the model; below iOS 15, where ML Programs do not exist, it runs on the CPU. The older NeuralNetwork format is not used: on the GPU and the Neural Engine it computes in float16 and YOLOE's outputs come out wrong. `viro_onnx_provider` (C API) reports `CoreML` or `CPU`.
 - If NNAPI doesn't help on a given device, the next levers (largest first): **INT8 quantization** of the model (export-time), then **lower input resolution** (640 → 480/320). Both trade a little accuracy for 2–4×.
-- The model is `yoloe-26n` (nano); larger variants are slower.
+- The package ships no model. Set `model` explicitly: `ViroObjectDetector` defaults to `yoloe-26s`. The nano `yoloe-26n` is the fastest; larger variants are slower.
 
 ## Platform parity
 

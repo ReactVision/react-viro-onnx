@@ -7,8 +7,9 @@ package. Both bridges call it: `ios/ViroONNX.mm` through the C API in
 points in `src/android.esk` (class `com.reactvision.viroonnx.ViroONNXCore`). It does what the
 Objective-C++ and Java code used to do twice:
 
-- keeps one ONNX Runtime session per model (path on iOS, bytes from the APK assets on Android,
-  NNAPI with FP16 when asked, falling back to the CPU);
+- keeps one ONNX Runtime session per model (loaded from a path on iOS, from bytes on Android: a
+  file or an APK asset), on CoreML (iOS 15 on) or NNAPI with FP16 when asked, falling back to
+  the CPU;
 - reads the class names from the model's `names` metadata;
 - decodes the 300 YOLOE proposals (confidence threshold, boxes normalized to [0, 1] and clamped);
 - sorts by confidence, runs greedy NMS at IoU 0.45 and returns up to 50 detections.
