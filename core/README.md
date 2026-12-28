@@ -11,7 +11,8 @@ Objective-C++ and Java code used to do twice:
   file or an APK asset), on CoreML (iOS 15 on) or NNAPI with FP16 when asked, falling back to
   the CPU;
 - reads the class names from the model's `names` metadata;
-- decodes the 300 YOLOE proposals (confidence threshold, boxes normalized to [0, 1] and clamped);
+- decodes the 300 YOLOE proposals, or the boxes and scores of a clean model (`scripts/clean_model.py`),
+  picking the best class of each anchor (confidence threshold, boxes normalized to [0, 1] and clamped);
 - sorts by confidence, runs greedy NMS at IoU 0.45 and returns up to 50 detections.
 
 A detection in flight keeps its session when `viro_onnx_release_all` runs (the iOS
