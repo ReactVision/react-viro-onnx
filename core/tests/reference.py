@@ -21,12 +21,17 @@ if raw:
     import re
     for m in re.finditer(r"(\d+):\s*['\"]([^'\"]*)['\"]", raw):
         names[int(m.group(1))] = m.group(2)
-y = s.run(["output0"], {"images": x})[0].reshape(-1)
+if "output0" in [o.name for o in s.get_outputs()]:
+    y = s.run(["output0"], {"images": x})[0].reshape(300, -1)[:, :6]
+else:  # clean export: the best class of each anchor, then the 300 best anchors
+    boxes, scores = (v[0] for v in s.run(["boxes", "scores"], {"images": x}))
+    best = scores.max(0)
+    order = np.argsort(-best, kind="stable")[:300]
+    y = np.column_stack([boxes.T[order], best[order], scores.argmax(0)[order]])
 conf_threshold = float(sys.argv[4]) if len(sys.argv) > 4 else 0.25
 scale = np.float32(1.0) / np.float32(640)
 dets = []
-for i in range(300):
-    p = y[i * 38:(i + 1) * 38]
+for p in y:
     if p[4] < conf_threshold:
         continue
     x1, y1, x2, y2 = (float(np.clip(v * scale, 0, 1)) for v in p[:4])

@@ -27,7 +27,7 @@ MIT licensed and free forever.
 ## How it works
 
 - **iOS:** a vendored, statically-linked `onnxruntime.xcframework`. The `ViroONNX` Objective-C++ class registers an inference block into `VRTObjectDetectorView` automatically via `+load` when the framework is loaded — no manual call needed.
-- **Android:** the `onnxruntime-android` AAR. `ViroONNXModule` registers the provider through React Native module init, and creates the ORT session with the **NNAPI execution provider** (`USE_FP16`) so inference can run on the device GPU/NPU/DSP, falling back to CPU if NNAPI is unavailable or can't compile the graph.
+- **Android:** the `onnxruntime-android` AAR. `ViroONNXModule` registers the provider through React Native module init, and runs the model on the CPU.
 
 Both sides call the same detection core ([`core/`](core/README.md), written in [Eskiu](https://github.com/eskiu-lang/eskiu)): it runs the model, applies the confidence threshold + greedy NMS (IoU 0.45), sorts by confidence, decodes class indices to names from the model's `names` metadata, and returns up to 50 detections (the view trims further to its `maxDetections` prop). It ships prebuilt as `ViroONNXCore.xcframework` (iOS) and `libviro_onnx.so` (Android `arm64-v8a`, `x86_64`).
 
@@ -74,7 +74,7 @@ npm install <path-to>/reactvision-react-viro-onnx-<version>.tgz
 
 The detection core's binaries are in the npm package but not in git: run `npm run build:core` (needs `eskiuc`, Xcode and the Android NDK; see [core/README.md](core/README.md)) after cloning and after editing `core/`, before `npm pack` or using the folder as a dependency.
 
-Symptoms of a stale tarball: a config-plugin resolution error during `expo prebuild` (no `app.plugin.js` in `node_modules`), or native changes (e.g. NNAPI) never taking effect / no `ViroONNX` log lines. To skip re-packing during active dev, point the dep at the **folder** (`file:../path/react-viro-onnx`) instead of the tarball.
+Symptoms of a stale tarball: a config-plugin resolution error during `expo prebuild` (no `app.plugin.js` in `node_modules`), or native changes never taking effect / no `ViroONNX` log lines. To skip re-packing during active dev, point the dep at the **folder** (`file:../path/react-viro-onnx`) instead of the tarball.
 
 ## Bundle a model
 
@@ -95,7 +95,7 @@ python scripts/export_text_model.py
 
 Edit the `CLASSES` list in the script to your target classes, re-run, then bundle the resulting `.onnx` (rename as you like, e.g. `yoloe-26n-text.onnx`) and point the `model` prop at it.
 
-The export keeps the same output format as the prompt-free model (`output0 [1,300,38]`, end2end NMS, segment task) and writes your class list into the `names` metadata, so **no native changes are needed** — the provider reads the new names automatically.
+The export is a [clean model](#clean-models) and writes your class list into the `names` metadata, so **no native changes are needed**: the provider reads the new names automatically. Pass `--end2end` for an app on `react-viro-onnx` 1.1 or older.
 
 Because the head is reparametrized to your classes, the model emits only those classes. You usually just run it in `prompt-free` mode:
 
@@ -115,6 +115,21 @@ Because the head is reparametrized to your classes, the model emits only those c
 
 > Static, not dynamic: the class set is fixed at export time. Changing classes means re-exporting. Fully dynamic runtime text prompts would require bundling the CLIP text encoder + a model that accepts embedding inputs (not currently implemented).
 
+## Clean models
+
+A stock Ultralytics export computes segmentation masks and selects 300 proposals inside the model (`output0 [1,300,38]`). The detector uses no masks, and its core can select the proposals itself. A clean model stops at the detection head and outputs `boxes [1,4,A]` and `scores [1,C,A]`, which makes each inference shorter with the same weights and the same detections.
+
+Convert a model you already have, prompt-free or with your own classes:
+
+```bash
+pip install onnx numpy onnxruntime
+python scripts/clean_model.py yoloe-26n.onnx yoloe-26n-clean.onnx
+```
+
+The script checks the result against the original before writing it. Clean models need `react-viro-onnx` 1.2.0 or newer. End-to-end models keep working as before, with nothing to change.
+
+With a large vocabulary and a low confidence threshold, a clean model can return more detections. An end-to-end model fills its 300 proposals with several classes for the same box, which leaves out weaker objects.
+
 ## API
 
 The provider registers itself automatically when the native pod/AAR is linked — there's nothing to call. The only exposed helper is a version probe:
@@ -129,12 +144,13 @@ ViroONNX.getVersion();  // linked ORT version, e.g. "1.22.0" on Android and "1.2
 
 Inference is the per-frame bottleneck. `maxFPS` throttles how often it runs; the camera keeps rendering at native FPS regardless.
 
-- **Android** creates the session with the **NNAPI EP** (`USE_FP16`). Whether that actually offloads to GPU/NPU depends on the device's NNAPI drivers and how many YOLOE ops they support — unsupported ops (e.g. the end2end NMS) fall back to CPU. Check the logs:
-  - `ONNX Runtime inference provider registered.` — module loaded.
-  - `ORT session ready (NNAPI=true|false) …` — whether the NNAPI EP was applied.
-  - `infer run=<ms>ms` — wall-clock per inference. This is the number to watch. Off by default; set `DEBUG = true` in `ViroONNXModule.java` to log it.
+- **Android** runs on the CPU, on two threads: phones pair a few fast cores with several slow ones, and more threads were slower on the mid-range phone we measured. NNAPI is no longer used. Android 15 deprecated it, creating a session on it failed for the stock YOLOE exports, and with a model it did take it was several times slower than the CPU. Check the logs:
+  - `ONNX Runtime inference provider registered.`: module loaded.
+  - `ORT session ready (CPU) …`: the model loaded.
+  - `infer run=<ms>ms`: wall-clock per inference. This is the number to watch. Off by default; set `DEBUG = true` in `ViroONNXModule.java` to log it.
 - **iOS** creates the session with the **CoreML EP** as an ML Program, on all compute units (CPU, GPU and the Neural Engine), and falls back to the CPU when CoreML cannot take the model; below iOS 15, where ML Programs do not exist, it runs on the CPU. The older NeuralNetwork format is not used: on the GPU and the Neural Engine it computes in float16 and YOLOE's outputs come out wrong. `viro_onnx_provider` (C API) reports `CoreML` or `CPU`.
-- If NNAPI doesn't help on a given device, the next levers (largest first): **INT8 quantization** of the model (export-time), then **lower input resolution** (640 → 480/320). Both trade a little accuracy for 2–4×.
+- **Use a clean model** (see [Clean models](#clean-models)): the same detections in about two thirds of the time on Android. With the 40-class `yoloe-26n` text export on a mid-range phone (MediaTek MT6789), an inference went from 451 ms with 1.1.1 to 399 ms with this version, and to 270 ms with the clean model.
+- INT8 quantization is faster still, but in our tests it lost between a fifth and almost half of the detections. Measure it on your own images before you use it.
 - The package ships no model. Set `model` explicitly: `ViroObjectDetector` defaults to `yoloe-26s`. The nano `yoloe-26n` is the fastest; larger variants are slower.
 
 ## Platform parity

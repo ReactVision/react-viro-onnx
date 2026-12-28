@@ -6,11 +6,13 @@ common objects we care about. RepRTA reparametrizes the detection head against t
 text embeddings of OUR classes, so the model scores boxes specifically for them →
 much higher recall on e.g. "cup".
 
-Output format matches the existing prompt-free export (end2end seg, output0 [1,300,38]),
-so the native ViroONNX consumer needs no changes — it reads the new class names from
-the model metadata.
+The export is clean (see clean_model.py): it outputs boxes and scores, without the masks
+and the proposal selection the provider never uses, which makes it faster with the same
+detections. It needs react-viro-onnx 1.2.0 or newer in the app; --end2end keeps the
+output0 [1,300,38] format that older versions read. The provider takes the class names from
+the model metadata either way.
 
-    python export_text_model.py [WEIGHTS] [--classes a,b,c | --classes-from dataset.json]
+    python export_text_model.py [WEIGHTS] [--classes a,b,c | --classes-from dataset.json] [--end2end]
 
 With no class option it bakes the curated list below. --classes-from reads "classes" from a
 dataset.json (the viro-detector-train format), so the text export and a fine-tuned model can
@@ -36,6 +38,8 @@ def main():
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--classes", help="comma-separated class names, in index order")
     group.add_argument("--classes-from", help="dataset.json whose 'classes' to use")
+    ap.add_argument("--end2end", action="store_true",
+                    help="keep the output0 [1,300,38] format, for react-viro-onnx before 1.2.0")
     args = ap.parse_args()
     classes = CLASSES
     if args.classes:
@@ -56,8 +60,12 @@ def main():
     model = YOLOE(args.weights)
     # RepRTA: bake the text-prompt embeddings of the classes into the detection head.
     model.set_classes(classes, model.get_text_pe(classes))
-    # Match the prompt-free export: end2end (NMS baked) so output0 is [1,300,38].
-    path = model.export(format="onnx", imgsz=640, nms=True, opset=19, simplify=False)
+    # End to end, the format clean_model.py starts from. nms=True is not that: current
+    # Ultralytics versions export the other head with an NMS node, and other detections.
+    path = model.export(format="onnx", imgsz=640, nms=False, max_det=300, opset=19, simplify=False)
+    if not args.end2end:
+        from clean_model import clean
+        clean(path, path)
     print(f"[export] done -> {path}")
 
 if __name__ == "__main__":

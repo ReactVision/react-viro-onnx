@@ -15,12 +15,12 @@ final class ViroONNXCore {
 
     private ViroONNXCore() {}
 
-    /** Loads a model from its bytes under key, once. NNAPI (FP16) falls back to the CPU. */
-    static native boolean nativeLoad(String key, byte[] model, boolean nnapi);
+    /** Loads a model from its bytes under key, once, on the CPU. */
+    static native boolean nativeLoad(String key, byte[] model);
 
     static native boolean nativeIsLoaded(String key);
 
-    /** The execution provider of the session under key ("CPU", "NNAPI"), "" when none. */
+    /** The execution provider of the session under key ("CPU"), "" when none. */
     static native String nativeProvider(String key);
 
     /**

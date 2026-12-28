@@ -1,10 +1,16 @@
 // viro_onnx: YOLOE object detection for ViroObjectDetector, shared by the iOS and
 // Android bridges through the C API in include/viro_onnx.h.
 //
-// The model is an end-to-end YOLOE export: input "images" [1, 3, N, N], output
-// "output0" [1, 300, 38], each proposal x1 y1 x2 y2 (pixels), confidence, class index,
-// then mask coefficients this core ignores. Class names come from the model's "names"
-// metadata ({0: 'person', 1: 'bicycle', ...}).
+// The model takes "images" [1, 3, N, N] and has one of two output formats:
+//
+//   - end to end: "output0" [1, 300, 38], each proposal x1 y1 x2 y2 (pixels), confidence,
+//     class index, then mask coefficients this core ignores;
+//   - clean (scripts/clean_model.py): "boxes" [1, 4, A], x1 y1 x2 y2 in pixels for each of
+//     the A anchors, and "scores" [1, C, A]. The model computes no masks and selects no
+//     proposals; this core picks the best class of each anchor and the best anchors.
+//
+// Both give the same detections. Class names come from the model's "names" metadata
+// ({0: 'person', 1: 'bicycle', ...}).
 
 import <mem>;
 import <string>;
@@ -53,6 +59,8 @@ struct _VoModel {
 
 List<*_VoModel> _vo_models;
 Mutex _vo_mutex;
+// Threads of a CPU session; 0 leaves ONNX Runtime's default, one per physical core.
+int _vo_cpu_threads;
 int _vo_ready;
 String _vo_err;
 
@@ -152,7 +160,7 @@ Result<OnnxSession, string> _vo_open(string path, *uint8 data, uint64 len, int a
         Result<OnnxSession, string> r = path != null ? onnx_session(path, &hw) : onnx_session_bytes(data, len, &hw);
         if (r.ok) return r;
     }
-    OnnxOptions cpu = OnnxOptions{};
+    OnnxOptions cpu = OnnxOptions{threads: _vo_cpu_threads};
     if (path != null) return onnx_session(path, &cpu);
     return onnx_session_bytes(data, len, &cpu);
 }
@@ -255,35 +263,69 @@ float _vo_iou(*ViroDetection a, *ViroDetection b) {
     return ua > 0.0 ? inter / ua : 0.0;
 }
 
-// Decodes the proposals, sorts them by confidence (stable) and keeps the ones greedy
-// NMS does not suppress, up to max_out.
-int _vo_decode(*float p, int input_size, float conf_threshold, *_VoModel m, *ViroDetection out, int max_out) {
-    ViroDetection[300] dets;
+// Inserts a proposal (x1 y1 x2 y2 in pixels) into dets, sorted by confidence (stable). Full,
+// dets drops the least confident one. Returns the new count.
+int _vo_insert(*ViroDetection dets, int n, float x1, float y1, float x2, float y2, float scale, float conf, int cls, *_VoModel m) {
+    if (n == VO_PROPOSALS && dets[n - 1].confidence >= conf) return n;
+    x1 = _vo_clamp01(x1 * scale);
+    y1 = _vo_clamp01(y1 * scale);
+    float w = _vo_clamp01(x2 * scale) - x1;
+    float h = _vo_clamp01(y2 * scale) - y1;
+    if (w <= 0.0 || h <= 0.0) return n;
+    string label = null;
+    if (cls >= 0 && cls < m.names.size) label = m.names.data[cls].data;
+    int j = n < VO_PROPOSALS ? n : n - 1;
+    int count = j + 1;
+    while (j > 0 && dets[j - 1].confidence < conf) {
+        dets[j] = dets[j - 1];
+        j--;
+    }
+    dets[j] = ViroDetection{x1, y1, w, h, conf, cls, label};
+    return count;
+}
+
+// The end-to-end format: 300 proposals the model already selected.
+int _vo_decode_proposals(*float p, float scale, float conf_threshold, *_VoModel m, *ViroDetection dets) {
     int n = 0;
-    float scale = 1.0 / (float)input_size;
     for (i in 0..VO_PROPOSALS) {
         *float q = p + i * VO_PROPOSAL_DIM;
-        float conf = q[4];
-        if (conf < conf_threshold) continue;
-        float x1 = _vo_clamp01(q[0] * scale);
-        float y1 = _vo_clamp01(q[1] * scale);
-        float x2 = _vo_clamp01(q[2] * scale);
-        float y2 = _vo_clamp01(q[3] * scale);
-        float w = x2 - x1;
-        float h = y2 - y1;
-        if (w <= 0.0 || h <= 0.0) continue;
-        int cls = (int)q[5];
-        string label = null;
-        if (cls >= 0 && cls < m.names.size) label = m.names.data[cls].data;
-        ViroDetection d = ViroDetection{x1, y1, w, h, conf, cls, label};
-        int j = n;
-        while (j > 0 && dets[j - 1].confidence < conf) {
-            dets[j] = dets[j - 1];
-            j--;
-        }
-        dets[j] = d;
-        n++;
+        if (q[4] < conf_threshold) continue;
+        n = _vo_insert(dets, n, q[0], q[1], q[2], q[3], scale, q[4], (int)q[5], m);
     }
+    return n;
+}
+
+// The clean format: the best class of each anchor, then the 300 best anchors. The scores
+// are walked class by class, in memory order: a prompt-free model has 4,585 of them.
+int _vo_decode_anchors(*float boxes, *float scores, int classes, int anchors, float scale, float conf_threshold, *_VoModel m, *ViroDetection dets) {
+    *float best = alloc<float>(anchors);
+    defer free((*void)best);
+    *int cls = alloc<int>(anchors);
+    defer free((*void)cls);
+    for (a in 0..anchors) {
+        best[a] = scores[a];
+        cls[a] = 0;
+    }
+    for (c in 1..classes) {
+        *float row = scores + (int64)c * (int64)anchors;
+        for (a in 0..anchors) {
+            if (row[a] > best[a]) {
+                best[a] = row[a];
+                cls[a] = c;
+            }
+        }
+    }
+    int n = 0;
+    for (a in 0..anchors) {
+        if (best[a] < conf_threshold) continue;
+        n = _vo_insert(dets, n, boxes[a], boxes[anchors + a], boxes[2 * anchors + a], boxes[3 * anchors + a],
+            scale, best[a], cls[a], m);
+    }
+    return n;
+}
+
+// Greedy NMS over the sorted detections; writes the ones kept, up to max_out.
+int _vo_nms(*ViroDetection dets, int n, *ViroDetection out, int max_out) {
     bool[300] suppressed;
     int kept = 0;
     int cap = max_out < VO_MAX_DETECTIONS ? max_out : VO_MAX_DETECTIONS;
@@ -322,8 +364,13 @@ int viro_onnx_detect(string key, *float nchw, int input_size, float conf_thresho
     if (!t.ok) return -1;
     defer t.value.release();
     string[1] names = {"images"};
-    string[1] outs = {"output0"};
-    Result<List<OnnxTensor>, string> r = s.s.run(&names[0], &t.value, 1, &outs[0], 1);
+    bool clean = s.s.output_index("boxes") >= 0 && s.s.output_index("scores") >= 0;
+    string[2] outs = {"output0", null};
+    if (clean) {
+        outs[0] = "boxes";
+        outs[1] = "scores";
+    }
+    Result<List<OnnxTensor>, string> r = s.s.run(&names[0], &t.value, 1, &outs[0], clean ? 2 : 1);
     if (!r.ok) {
         _vo_lock();
         _vo_fail("viro_onnx: inference failed", r.error);
@@ -331,11 +378,25 @@ int viro_onnx_detect(string key, *float nchw, int input_size, float conf_thresho
         return -1;
     }
     defer onnx_tensors_free(&r.value);
+    if (max_out <= 0) return 0;
     *OnnxTensor y = &r.value.data[0];
     *float p = y.f32();
-    if (p == null || y.len() < (uint64)(VO_PROPOSALS * VO_PROPOSAL_DIM)) return 0;
-    if (max_out <= 0) return 0;
-    return _vo_decode(p, input_size, conf_threshold, m, out, max_out);
+    ViroDetection[300] dets;
+    float scale = 1.0 / (float)input_size;
+    int n = 0;
+    if (clean) {
+        *OnnxTensor z = &r.value.data[1];
+        *float q = z.f32();
+        int64 classes = z.dim(1);
+        int64 anchors = z.dim(2);
+        if (p == null || q == null || classes < 1 || anchors < 1 || y.len() != (uint64)(4 * anchors)
+            || z.len() != (uint64)(classes * anchors)) return 0;
+        n = _vo_decode_anchors(p, q, (int)classes, (int)anchors, scale, conf_threshold, m, &dets[0]);
+    } else {
+        if (p == null || y.len() < (uint64)(VO_PROPOSALS * VO_PROPOSAL_DIM)) return 0;
+        n = _vo_decode_proposals(p, scale, conf_threshold, m, &dets[0]);
+    }
+    return _vo_nms(&dets[0], n, out, max_out);
 }
 
 string viro_onnx_ort_version() {

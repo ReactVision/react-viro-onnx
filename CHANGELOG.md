@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Clean models.** The detection core also reads models that output `boxes [1,4,A]` and `scores [1,C,A]`, without the masks and the proposal selection the detector does not need. `scripts/clean_model.py` converts an existing export and checks the result against it; `scripts/export_text_model.py` now exports clean models (`--end2end` keeps the old format). Same detections, shorter inferences. Models with `output0 [1,300,38]` work as before. With the 4,585-class model and a low threshold, a clean model can return more detections, because an end-to-end one spends several of its 300 proposals on the same box.
+
+### Fixed
+
+- **`scripts/export_text_model.py` exports the intended model again.** With current Ultralytics versions, its `nms=True` picked the head that needs NMS and put an NMS node in the graph, instead of the end-to-end head of the stock models. It now asks for `nms=False` and 300 proposals.
+
+### Changed
+
+- **Android runs the model on the CPU, on two threads, instead of asking for NNAPI.** On the phone we measured (MediaTek MT6789, Android 16), creating the NNAPI session failed for the stock YOLOE exports and the detector already ran on the CPU without saying so; with a model NNAPI did take, it was four times slower than the CPU. Median inference on that phone, 1.1.1 → this version → this version with a clean model: 451 → 399 → 270 ms with 40 classes, 948 → 867 → 623 ms with 4,585.
+
 ## 1.1.1
 
 ### Fixed

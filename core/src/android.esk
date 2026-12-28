@@ -67,9 +67,14 @@ void _jni_release_elems(*void env, int slot, *void a, *void p, int mode) {
     r_f(a, p, mode);
 }
 
-// ViroONNXCore.nativeLoad(String key, byte[] model, boolean nnapi): loads a model
-// from its bytes under key. True on success.
-uint8 Java_com_reactvision_viroonnx_ViroONNXCore_nativeLoad(*void env, *void cls, *void key, *void model, uint8 nnapi) {
+// Phones pair a few fast cores with several slow ones, and a thread on a slow core holds
+// the others back: YOLOE runs faster on two threads than on ONNX Runtime's default, and
+// leaves the other cores to the camera and the renderer.
+const int _VO_ANDROID_THREADS = 2;
+
+// ViroONNXCore.nativeLoad(String key, byte[] model): loads a model from its bytes under
+// key, on the CPU. True on success.
+uint8 Java_com_reactvision_viroonnx_ViroONNXCore_nativeLoad(*void env, *void cls, *void key, *void model) {
     if (key == null || model == null) return 0;
     string k = _jni_chars(env, key);
     if (k == null) return 0;
@@ -77,7 +82,8 @@ uint8 Java_com_reactvision_viroonnx_ViroONNXCore_nativeLoad(*void env, *void cls
     int n = _jni_len(env, model);
     *uint8 bytes = (*uint8)_jni_elems(env, _JNI_GetByteArrayElements, model);
     if (bytes == null) return 0;
-    int ok = viro_onnx_load_bytes(k, bytes, (uint64)n, nnapi != 0 ? VIRO_ONNX_NNAPI_FP16 : VIRO_ONNX_CPU);
+    _vo_cpu_threads = _VO_ANDROID_THREADS;
+    int ok = viro_onnx_load_bytes(k, bytes, (uint64)n, VIRO_ONNX_CPU);
     _jni_release_elems(env, _JNI_ReleaseByteArrayElements, model, (*void)bytes, _JNI_ABORT);
     return ok != 0 ? 1 : 0;
 }

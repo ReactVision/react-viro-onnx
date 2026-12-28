@@ -23,7 +23,7 @@ static void *new_str(void *e, const char *s) { created++; return strdup(s); }
 static void set_obj(void *e, void *a, int i, void *v) { ((void **)((Arr *)a)->data)[i] = v; }
 static void del_ref(void *e, void *o) { deleted++; }
 
-uint8_t Java_com_reactvision_viroonnx_ViroONNXCore_nativeLoad(void *, void *, void *, void *, uint8_t);
+uint8_t Java_com_reactvision_viroonnx_ViroONNXCore_nativeLoad(void *, void *, void *, void *);
 uint8_t Java_com_reactvision_viroonnx_ViroONNXCore_nativeIsLoaded(void *, void *, void *);
 int Java_com_reactvision_viroonnx_ViroONNXCore_nativeDetect(void *, void *, void *, void *, int, float, void *, void *);
 void Java_com_reactvision_viroonnx_ViroONNXCore_nativeReleaseAll(void *, void *);
@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
     if (!model.data || in.len != 3 * 640 * 640 * 4) return 1;
     in.len /= 4;
     float conf = argc > 3 ? (float)atof(argv[3]) : 0.25f;
-    if (!Java_com_reactvision_viroonnx_ViroONNXCore_nativeLoad(env, NULL, "m", &model, getenv("NNAPI") != NULL)) return 1;
+    if (!Java_com_reactvision_viroonnx_ViroONNXCore_nativeLoad(env, NULL, "m", &model)) return 1;
     if (!Java_com_reactvision_viroonnx_ViroONNXCore_nativeIsLoaded(env, NULL, "m")) return 1;
     float boxes[50 * 6];
     void *labels[50];

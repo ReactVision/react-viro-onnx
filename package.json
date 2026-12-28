@@ -31,6 +31,7 @@
     "android/consumer-rules.pro",
     "android/src",
     "scripts/export_text_model.py",
+    "scripts/clean_model.py",
     "scripts/download_onnxruntime.sh",
     "app.plugin.js",
     "README.md",

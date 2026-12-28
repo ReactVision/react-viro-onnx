@@ -77,19 +77,18 @@ public class ViroONNXModule extends ReactContextBaseJavaModule {
 
     // ── Models ────────────────────────────────────────────────────────────────
 
-    // The core keeps one session per model path. NNAPI (FP16) lets inference run on the
-    // device GPU/NPU/DSP; the core falls back to the CPU when NNAPI is unavailable or
-    // cannot compile the graph.
+    // The core keeps one session per model path, on the CPU. NNAPI is not used: Android 15
+    // deprecated it, creating a session on it failed for the stock YOLOE exports, and with a
+    // model it does take it ran several times slower than the CPU.
     private static synchronized boolean ensureLoaded(String modelPath) {
         if (ViroONNXCore.nativeIsLoaded(modelPath)) return true;
         try {
             byte[] modelBytes = readModelBytes(modelPath);
-            if (!ViroONNXCore.nativeLoad(modelPath, modelBytes, true)) {
+            if (!ViroONNXCore.nativeLoad(modelPath, modelBytes)) {
                 Log.e(TAG, "Failed to load model: " + modelPath + ": " + ViroONNXCore.nativeLastError());
                 return false;
             }
-            boolean nnapi = "NNAPI".equals(ViroONNXCore.nativeProvider(modelPath));
-            Log.i(TAG, "ORT session ready (NNAPI=" + nnapi + ") for " + modelPath);
+            Log.i(TAG, "ORT session ready (" + ViroONNXCore.nativeProvider(modelPath) + ") for " + modelPath);
             return true;
         } catch (Exception e) {
             Log.e(TAG, "Failed to load model: " + modelPath, e);
